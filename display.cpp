@@ -1,0 +1,90 @@
+#include "display.h"
+#include "LGFX_Config.h"
+#include <esp_heap_caps.h>
+
+static LGFX tft;
+static lv_disp_draw_buf_t draw_buf;
+static lv_color_t *buf1 = nullptr;
+static lv_color_t *buf2 = nullptr;
+static uint8_t g_brightness = 200;
+
+LGFX& display_get_tft() { return tft; }
+
+static void lvgl_flush_cb(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t *color_p) {
+  uint32_t w = (area->x2 - area->x1 + 1);
+  uint32_t h = (area->y2 - area->y1 + 1);
+
+  tft.startWrite();
+  tft.setAddrWindow(area->x1, area->y1, w, h);
+  tft.writePixels((lgfx::rgb565_t *)&color_p->full, w * h);
+  tft.endWrite();
+
+  lv_disp_flush_ready(disp);
+}
+
+void display_init() {
+  tft.init();
+  tft.setRotation(2); // rotate 180 derajat sesuai kemasan
+  tft.setBrightness(g_brightness);
+  tft.fillScreen(TFT_BLACK);
+
+  lv_init();
+
+  size_t buf_pixels = SCREEN_WIDTH * LVGL_BUF_LINES;
+  // Allocate in PSRAM if available
+  buf1 = (lv_color_t *)heap_caps_malloc(buf_pixels * sizeof(lv_color_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  buf2 = (lv_color_t *)heap_caps_malloc(buf_pixels * sizeof(lv_color_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!buf1) buf1 = (lv_color_t *)heap_caps_malloc(buf_pixels * sizeof(lv_color_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!buf2) buf2 = (lv_color_t *)heap_caps_malloc(buf_pixels * sizeof(lv_color_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (!buf1) {
+    Serial.println("[Display] LVGL buffer alloc failed!");
+    return;
+  }
+
+  if (buf2) {
+    lv_disp_draw_buf_init(&draw_buf, buf1, buf2, buf_pixels);
+  } else {
+    lv_disp_draw_buf_init(&draw_buf, buf1, NULL, buf_pixels);
+  }
+
+  static lv_disp_drv_t disp_drv;
+  lv_disp_drv_init(&disp_drv);
+  disp_drv.hor_res = SCREEN_WIDTH;
+  disp_drv.ver_res = SCREEN_HEIGHT;
+  disp_drv.flush_cb = lvgl_flush_cb;
+  disp_drv.draw_buf = &draw_buf;
+  lv_disp_drv_register(&disp_drv);
+
+  Serial.println("[Display] LVGL initialized.");
+}
+
+void display_loop() {
+  lv_timer_handler();
+}
+
+void display_set_brightness(uint8_t value) {
+  g_brightness = value;
+  tft.setBrightness(g_brightness);
+}
+
+uint8_t display_get_brightness() {
+  return g_brightness;
+}
+
+float display_read_battery_voltage() {
+  // GPIO35 is input-only, ADC1_CH7
+  uint32_t mv = analogReadMilliVolts(PIN_BATTERY);
+  // If analogReadMilliVolts not calibrated well, fallback to raw
+  float v_adc = (mv > 0) ? (mv / 1000.0f) : (analogRead(PIN_BATTERY) * (BAT_ADC_REF / BAT_ADC_MAX));
+  // voltage divider
+  float v_bat = v_adc * ((BAT_R1 + BAT_R2) / BAT_R2);
+  return v_bat;
+}
+
+int display_read_battery_percent() {
+  float v = display_read_battery_voltage();
+  float pct = (v - BAT_MIN_V) / (BAT_MAX_V - BAT_MIN_V) * 100.0f;
+  if (pct < 0) pct = 0;
+  if (pct > 100) pct = 100;
+  return (int)(pct + 0.5f);
+}
