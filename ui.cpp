@@ -50,8 +50,9 @@ static lv_obj_t *scr_eq = nullptr;
 static int g_batt = 100;
 static int g_volume = AUDIO_DEFAULT_VOLUME;
 static int g_brightness = 200;
+static int g_screenTimeout = 30; // seconds, 0 = never
 static int g_eq_bass = 0, g_eq_mid = 0, g_eq_treb = 0;
-static int g_valueTarget = 0; // 0 = brightness, 1 = volume
+static int g_valueTarget = 0; // 0 = brightness, 1 = volume, 2 = screen off
 
 static char g_browsePath[MAX_PATH_LEN] = "/";
 static std::vector<DirEntry> g_browseEntries;
@@ -698,8 +699,16 @@ static void build_bt_screen() {
 // ================= SETTINGS =================
 static void settings_bri_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_value(0); }
 static void settings_vol_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_value(1); }
+static void settings_scr_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_value(2); }
 static void settings_eq_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_eq(); }
 static void settings_back_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_main(); }
+
+static String fmtScreenTimeout(int sec) {
+  if (sec <= 0) return String("Never");
+  if (sec < 60) return String(sec) + "s";
+  if (sec % 60 == 0) return String(sec / 60) + "m";
+  return String(sec) + "s";
+}
 
 static void build_settings_screen() {
   char buf[24];
@@ -710,65 +719,103 @@ static void build_settings_screen() {
   add_row(list, "Brightness", settings_bri_cb, nullptr, buf, true, true);
   snprintf(buf, sizeof(buf), "%d", g_volume);
   add_row(list, "Volume", settings_vol_cb, nullptr, buf, true, true);
+  String st = fmtScreenTimeout(g_screenTimeout);
+  add_row(list, "Screen Off", settings_scr_cb, nullptr, st.c_str(), true, true);
   add_row(list, "Equalizer", settings_eq_cb, nullptr, nullptr, true, true);
   add_row(list, "Back", settings_back_cb, nullptr, nullptr, false, false);
   focus_obj(lv_obj_get_child(list, 0));
 }
 
-// ================= VALUE EDITOR (brightness / volume) =================
+// ================= VALUE EDITOR (brightness / volume / screen off) =================
+static void value_refresh_label() {
+  if (!lbl_value) return;
+  if (g_valueTarget == 2) {
+    String s = fmtScreenTimeout(g_screenTimeout);
+    lv_label_set_text(lbl_value, s.c_str());
+  } else {
+    int v = g_valueTarget == 0 ? g_brightness : g_volume;
+    lv_label_set_text_fmt(lbl_value, "%d", v);
+  }
+}
+
 static void value_changed_cb(lv_event_t *e) {
   if (!value_slider) return;
   int v = (int)lv_slider_get_value(value_slider);
-  if (lbl_value) lv_label_set_text_fmt(lbl_value, "%d", v);
   if (g_valueTarget == 0) {
     g_brightness = v;
     display_set_brightness((uint8_t)v);
     settings_set_brightness(v);
-  } else {
+  } else if (g_valueTarget == 1) {
     g_volume = v;
     audio_player_set_volume(v);
     bt_audio_set_volume(v);
     settings_set_volume(v);
+  } else {
+    // Screen timeout in 15s steps; 0 = Never.
+    v = (v / 15) * 15;
+    if (lv_slider_get_value(value_slider) != v) lv_slider_set_value(value_slider, v, LV_ANIM_OFF);
+    g_screenTimeout = v;
+    display_set_screen_timeout(v);
+    settings_set_screen_off(v);
   }
+  value_refresh_label();
   (void)e;
 }
+
+static void value_step(int dir) {
+  if (!value_slider) return;
+  int step = (g_valueTarget == 2) ? 15 : 1;
+  int v = (int)lv_slider_get_value(value_slider) + (dir * step);
+  int minv = (int)lv_slider_get_min_value(value_slider);
+  int maxv = (int)lv_slider_get_max_value(value_slider);
+  if (v < minv) v = minv;
+  if (v > maxv) v = maxv;
+  lv_slider_set_value(value_slider, v, LV_ANIM_OFF);
+  lv_event_send(value_slider, LV_EVENT_VALUE_CHANGED, NULL);
+}
+
 static void value_minus_cb(lv_event_t *e) {
-  if (lv_event_get_code(e) == LV_EVENT_CLICKED && value_slider)
-    lv_slider_set_value(value_slider, lv_slider_get_value(value_slider) - 1, LV_ANIM_OFF),
-    lv_event_send(value_slider, LV_EVENT_VALUE_CHANGED, NULL);
+  if (lv_event_get_code(e) == LV_EVENT_CLICKED) value_step(-1);
 }
 static void value_plus_cb(lv_event_t *e) {
-  if (lv_event_get_code(e) == LV_EVENT_CLICKED && value_slider)
-    lv_slider_set_value(value_slider, lv_slider_get_value(value_slider) + 1, LV_ANIM_OFF),
-    lv_event_send(value_slider, LV_EVENT_VALUE_CHANGED, NULL);
+  if (lv_event_get_code(e) == LV_EVENT_CLICKED) value_step(1);
 }
 static void value_done_cb(lv_event_t *e) {
   if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_settings();
 }
 
 static void build_value_screen() {
-  scr_value = ipod_screen(g_valueTarget == 0 ? "Brightness" : "Volume");
+  const char *title = g_valueTarget == 0 ? "Brightness"
+                      : g_valueTarget == 1 ? "Volume" : "Screen Off";
+  scr_value = ipod_screen(title);
   clear_group();
 
   value_slider = lv_slider_create(scr_value);
   lv_obj_set_size(value_slider, 200, 10);
   lv_obj_set_pos(value_slider, 20, 60);
-  lv_slider_set_range(value_slider, g_valueTarget == 0 ? 10 : 0,
-                      g_valueTarget == 0 ? 255 : AUDIO_MAX_VOLUME);
-  lv_slider_set_value(value_slider, g_valueTarget == 0 ? g_brightness : g_volume, LV_ANIM_OFF);
+  int minv = 0, maxv = 0, cur = 0;
+  if (g_valueTarget == 0) { minv = 10; maxv = 255; cur = g_brightness; }
+  else if (g_valueTarget == 1) { minv = 0; maxv = AUDIO_MAX_VOLUME; cur = g_volume; }
+  else { minv = 0; maxv = 300; cur = g_screenTimeout; } // 0..5 min, step 15s
+  lv_slider_set_range(value_slider, minv, maxv);
+  lv_slider_set_value(value_slider, cur, LV_ANIM_OFF);
   lv_obj_add_style(value_slider, &st_scrub, LV_PART_MAIN);
   lv_obj_add_style(value_slider, &st_scrub_ind, LV_PART_INDICATOR);
   lv_obj_add_style(value_slider, &st_slider_knob, LV_PART_KNOB);
   lv_obj_add_event_cb(value_slider, value_changed_cb, LV_EVENT_VALUE_CHANGED, NULL);
 
   lbl_value = lv_label_create(scr_value);
-  lv_label_set_text_fmt(lbl_value, "%d", g_valueTarget == 0 ? g_brightness : g_volume);
   lv_obj_set_style_text_font(lbl_value, &lv_font_montserrat_16, 0);
   lv_obj_align(lbl_value, LV_ALIGN_TOP_MID, 0, 84);
+  value_refresh_label();
 
   lv_obj_t *minus = make_button(scr_value, LV_SYMBOL_LEFT, 24, 120, 88, 40, value_minus_cb);
   lv_obj_t *plus = make_button(scr_value, LV_SYMBOL_RIGHT, 128, 120, 88, 40, value_plus_cb);
   lv_obj_t *done = make_button(scr_value, "Done", 70, 180, 100, 34, value_done_cb);
+
+  if (g_valueTarget == 2) {
+    make_label(scr_value, "0 = Never (step 15s)", 44, 100, true);
+  }
 
   focus_obj(value_slider);
   (void)minus; (void)plus; (void)done;
@@ -950,6 +997,13 @@ void ui_set_brightness(int bri) {
     lv_slider_set_value(value_slider, bri, LV_ANIM_OFF);
   if (lbl_value && lv_obj_is_valid(lbl_value) && g_valueTarget == 0)
     lv_label_set_text_fmt(lbl_value, "%d", bri);
+}
+
+void ui_set_screen_timeout(int sec) {
+  g_screenTimeout = sec;
+  if (value_slider && lv_obj_is_valid(value_slider) && g_valueTarget == 2)
+    lv_slider_set_value(value_slider, sec, LV_ANIM_OFF);
+  if (g_valueTarget == 2) value_refresh_label();
 }
 
 void ui_set_eq(int bass, int mid, int treble) {

@@ -7,6 +7,11 @@ static lv_disp_draw_buf_t draw_buf;
 static lv_color_t *buf1 = nullptr;
 static lv_color_t *buf2 = nullptr;
 static uint8_t g_brightness = 200;
+static uint8_t g_savedBrightness = 200;
+
+static int g_screenTimeoutSec = 30;   // 0 = never
+static uint32_t g_lastActivityMs = 0;
+static bool g_screenOff = false;
 
 LGFX& display_get_tft() { return tft; }
 
@@ -25,6 +30,7 @@ static void lvgl_flush_cb(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t
 void display_init() {
   tft.init();
   tft.setRotation(2); // rotate 180 derajat sesuai kemasan
+  g_lastActivityMs = millis();
   tft.setBrightness(g_brightness);
   tft.fillScreen(TFT_BLACK);
 
@@ -64,7 +70,46 @@ void display_loop() {
 
 void display_set_brightness(uint8_t value) {
   g_brightness = value;
+  if (!g_screenOff) tft.setBrightness(g_brightness);
+  else g_savedBrightness = g_brightness;
+}
+
+void display_set_screen_timeout(int seconds) {
+  if (seconds < 0) seconds = 0;
+  g_screenTimeoutSec = seconds;
+  g_lastActivityMs = millis();
+  // If user disables auto-off while screen is off, wake immediately.
+  if (g_screenOff && seconds <= 0) {
+    g_screenOff = false;
+    tft.setBrightness(g_brightness);
+  }
+}
+
+int display_get_screen_timeout() { return g_screenTimeoutSec; }
+
+void display_note_activity() {
+  // Reset idle timer only. Do NOT wake here; waking is explicit so the
+  // wake-up button press can be swallowed by the input handler.
+  g_lastActivityMs = millis();
+}
+
+void display_update_power() {
+  if (g_screenOff || g_screenTimeoutSec <= 0) return;
+  if ((uint32_t)(millis() - g_lastActivityMs) >= (uint32_t)g_screenTimeoutSec * 1000UL) {
+    g_screenOff = true;
+    g_savedBrightness = g_brightness;
+    tft.setBrightness(0);   // backlight off only; audio continues
+  }
+}
+
+bool display_is_screen_off() { return g_screenOff; }
+
+bool display_wake_if_asleep() {
+  if (!g_screenOff) return false;
+  g_screenOff = false;
+  g_lastActivityMs = millis();
   tft.setBrightness(g_brightness);
+  return true;  // caller should swallow the triggering input
 }
 
 uint8_t display_get_brightness() {

@@ -49,6 +49,7 @@
 #define SETTINGS_KEY_EQB  "eq_bass"
 #define SETTINGS_KEY_EQM  "eq_mid"
 #define SETTINGS_KEY_EQT  "eq_treb"
+#define SETTINGS_KEY_SCR  "scr_off"   // seconds, 0 = never
 
 // ===================== BATTERY =====================
 // Voltage divider R1=10k, R2=10k => Vbat = Vadc * 2

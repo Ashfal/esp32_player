@@ -10,6 +10,14 @@ uint8_t display_get_brightness();
 int display_read_battery_percent();
 float display_read_battery_voltage();
 
+// Screen auto-off (0 = never). Wake consumes the triggering input.
+void display_set_screen_timeout(int seconds);
+int  display_get_screen_timeout();
+void display_note_activity();
+void display_update_power();
+bool display_is_screen_off();
+bool display_wake_if_asleep();
+
 // Access to tft for direct use if needed
 class LGFX;
 LGFX& display_get_tft();

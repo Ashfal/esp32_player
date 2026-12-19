@@ -55,10 +55,12 @@ static void UiTask(void *param) {
   Serial.printf("[UI] Task started on core %d\n", xPortGetCoreID());
 
   for (;;) {
-    // 1) Input
+    // 1) Input (wake screen on any button; consume the wake press)
     input_update();
     ButtonEvent ev;
     while (input_poll_event(ev)) {
+      display_note_activity();
+      if (display_wake_if_asleep()) continue; // swallow the wake button
       ui_handle_button(ev);
     }
 
@@ -73,7 +75,10 @@ static void UiTask(void *param) {
       ui_update_player_status();
     }
 
-    // 3) LVGL handler (must be called only from this task)
+    // 3) Screen auto-off
+    display_update_power();
+
+    // 4) LVGL handler (must be called only from this task)
     display_loop();
 
     // Yield to let other tasks run (audio/BT/IDLE)
@@ -113,17 +118,20 @@ void setup() {
   uint8_t savedMode = settings_get_mode((uint8_t)MODE_PLAYER);
   int vol = settings_get_volume(AUDIO_DEFAULT_VOLUME);
   int bri = settings_get_brightness(200);
+  int scrOff = settings_get_screen_off(30);
   int eqb = settings_get_eq_bass(0);
   int eqm = settings_get_eq_mid(0);
   int eqt = settings_get_eq_treble(0);
 
   display_set_brightness((uint8_t)bri);
+  display_set_screen_timeout(scrOff);
   audio_player_set_volume(vol);
   bt_audio_set_volume(vol);
   audio_player_set_eq(eqb, eqm, eqt);
 
   ui_set_volume(vol);
   ui_set_brightness(bri);
+  ui_set_screen_timeout(scrOff);
   ui_set_eq(eqb, eqm, eqt);
 
   applyMode((AppMode)savedMode);

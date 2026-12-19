@@ -13,10 +13,10 @@
 ### 2. Modul MicroSD Card (HSPI)
 | Nama Pin SD Card | Pin ESP32 | Keterangan |
 | :--- | :--- | :--- |
-| **SD_CS** | `GPIO 15` | SPI Chip Select |
-| **SD_MOSI** | `GPIO 13` | SPI Data Input |
-| **SD_MISO** | `GPIO 12` | SPI Data Output |
-| **SD_SCK** | `GPIO 14` | SPI Clock |
+| **SD_CS / DAT3** | `GPIO 15` | SPI Chip Select |
+| **SD_MOSI / DI** | `GPIO 13` | SPI Data Input |
+| **SD_MISO / D0** | `GPIO 12` | SPI Data Output |
+| **SD_SCK / SCLK** | `GPIO 14` | SPI Clock |
 
 ---
 
@@ -29,7 +29,7 @@
 | **TFT_SCLK** | `GPIO 18` | SPI Clock |
 | **TFT_DC** | `GPIO 2` | Data Control |
 | **TFT_RST** | `GPIO 4` | Reset Pin |
-| **TFT_BL** | `GPIO 27` | Backlight Pin |
+| **TFT_BL** | `GPIO 27` | Backlight Pin |W
 
 ---
 

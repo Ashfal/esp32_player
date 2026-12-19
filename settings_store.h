@@ -17,3 +17,6 @@ int settings_get_eq_bass(int def);
 int settings_get_eq_mid(int def);
 int settings_get_eq_treble(int def);
 void settings_set_eq(int bass, int mid, int treble);
+
+int settings_get_screen_off(int defSeconds);
+void settings_set_screen_off(int seconds);

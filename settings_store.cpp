@@ -25,3 +25,10 @@ void settings_set_eq(int bass, int mid, int treble) {
   prefs.putInt(SETTINGS_KEY_EQM, mid);
   prefs.putInt(SETTINGS_KEY_EQT, treble);
 }
+
+int settings_get_screen_off(int defSeconds) {
+  return prefs.getInt(SETTINGS_KEY_SCR, defSeconds);
+}
+void settings_set_screen_off(int seconds) {
+  prefs.putInt(SETTINGS_KEY_SCR, seconds);
+}
