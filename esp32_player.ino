@@ -11,6 +11,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include <esp_sleep.h>
 
 // Global application state
 static AppMode g_mode = MODE_PLAYER;
@@ -99,8 +100,14 @@ void setup() {
     Serial.println("[ESP32Player] PSRAM not found (enable PSRAM in board settings).");
   }
 
+  // GPIO33 (LEFT) is the only ext0 wake source, so EXT0 means the user just
+  // woke the device with that button. input_init() will swallow that press.
+  esp_sleep_wakeup_cause_t wakeCause = esp_sleep_get_wakeup_cause();
+  bool wokeByLeft = (wakeCause == ESP_SLEEP_WAKEUP_EXT0);
+  if (wokeByLeft) Serial.println("[ESP32Player] Woke from deep sleep (LEFT).");
+
   settings_init();
-  input_init();
+  input_init(wokeByLeft);
   display_init();
   ui_init();
 

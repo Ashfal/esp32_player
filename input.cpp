@@ -27,6 +27,10 @@ static ButtonEvent q[QSIZE];
 static int qHead = 0;
 static int qTail = 0;
 
+// True while the LEFT press that woke the device from deep sleep is still
+// being held. All LEFT events for that press are swallowed.
+static bool g_suppressWakePress = false;
+
 static bool qPush(const ButtonEvent &ev) {
   int next = (qHead + 1) % QSIZE;
   if (next == qTail) return false;
@@ -42,7 +46,8 @@ bool input_poll_event(ButtonEvent &ev) {
   return true;
 }
 
-void input_init() {
+void input_init(bool suppressWakePress) {
+  g_suppressWakePress = false;
   for (int i = 0; i < BTN_ID_COUNT; i++) {
     btns[i].pin = BTN_PINS[i];
     pinMode(btns[i].pin, INPUT_PULLUP);
@@ -52,8 +57,14 @@ void input_init() {
     btns[i].lastDebounceMs = 0;
     btns[i].pressedAtMs = 0;
     btns[i].longSent = false;
+    if (i == BTN_ID_LEFT && suppressWakePress && pressed) {
+      // The wake-up press is still down: do not emit PRESS or LONG_PRESS.
+      g_suppressWakePress = true;
+      btns[i].longSent = true;
+    }
   }
-  Serial.println("[Input] Buttons initialized.");
+  Serial.printf("[Input] Buttons initialized.%s\n",
+                g_suppressWakePress ? " Wake press suppressed." : "");
 }
 
 void input_update() {
@@ -68,14 +79,20 @@ void input_update() {
     if ((now - btns[i].lastDebounceMs) >= DEBOUNCE_MS) {
       if (reading != btns[i].stablePressed) {
         btns[i].stablePressed = reading;
-        if (reading) {
-          // pressed
-          btns[i].pressedAtMs = now;
-          btns[i].longSent = false;
-          qPush({(ButtonId)i, BTN_PRESS});
+        if (g_suppressWakePress && i == BTN_ID_LEFT) {
+          // Swallow both edges of the press that caused the deep-sleep wake.
+          // Clear the flag only when the button is actually released.
+          if (!reading) g_suppressWakePress = false;
         } else {
-          // released
-          qPush({(ButtonId)i, BTN_RELEASE});
+          if (reading) {
+            // pressed
+            btns[i].pressedAtMs = now;
+            btns[i].longSent = false;
+            qPush({(ButtonId)i, BTN_PRESS});
+          } else {
+            // released
+            qPush({(ButtonId)i, BTN_RELEASE});
+          }
         }
       }
     }

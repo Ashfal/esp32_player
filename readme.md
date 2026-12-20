@@ -53,3 +53,11 @@
 | **TFT_BL** | *(Pin BL Display)* | Kontrol Backlight Display (HIGH = Nyala, LOW = Mati) |
 
 ---
+
+### 5. Turn Off (Deep Sleep)
+- Menu: `Settings → Turn Off` → konfirmasi `Turn Off` (fokus awal di `Cancel`).
+- Saat mati, audio/BT dihentikan, PWM backlight dilepas lalu **TFT_BL (GPIO27) dipaksa LOW dan di-hold** oleh RTC GPIO agar layar tetap mati selama deep sleep. Saat bangun, hold dilepas dan PWM dipasang kembali.
+- Bangun perangkat dengan menekan tombol **LEFT (GPIO33)**. Karena GPIO33 memakai `INPUT_PULLUP` aktif-LOW, `esp_sleep_enable_ext0_wakeup(GPIO33, 0)` dipakai dan pull-up RTC tetap diaktifkan.
+- Tekan-tombol saat bangun otomatis diabaikan (`input_init(wokeByLeft)`) sehingga tidak memicu aksi `back` setelah reboot.
+
+> Catatan build: dukungan deep sleep menambah kode IRAM. `IRAM_ATTR` pada `CeltDecoder::celt_inner_prod_c` di `ESP32-audioI2S-master/src/opus_decoder/celt.cpp` dilepas agar `iram0_0_seg` tidak overflow. Fungsi tersebut hanya dipanggil dari task decoder (bukan ISR), jadi aman dijalankan dari flash.

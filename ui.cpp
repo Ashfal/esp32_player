@@ -5,6 +5,8 @@
 #include "settings_store.h"
 #include "storage.h"
 #include "level_meter.h"
+#include <esp_sleep.h>
+#include <driver/rtc_io.h>
 #include <vector>
 #include <algorithm>
 
@@ -34,7 +36,8 @@ enum ScreenId {
   SCREEN_BT,
   SCREEN_SETTINGS,
   SCREEN_VALUE,
-  SCREEN_EQ
+  SCREEN_EQ,
+  SCREEN_POWER
 };
 
 static lv_obj_t *scr_main = nullptr;
@@ -46,13 +49,32 @@ static lv_obj_t *scr_bt = nullptr;
 static lv_obj_t *scr_settings = nullptr;
 static lv_obj_t *scr_value = nullptr;
 static lv_obj_t *scr_eq = nullptr;
+static lv_obj_t *scr_power = nullptr;
 
 static int g_batt = 100;
 static int g_volume = AUDIO_DEFAULT_VOLUME;
-static int g_brightness = 200;
+static int g_brightnessLevel = 4; // 1..5
 static int g_screenTimeout = 30; // seconds, 0 = never
 static int g_eq_bass = 0, g_eq_mid = 0, g_eq_treb = 0;
 static int g_valueTarget = 0; // 0 = brightness, 1 = volume, 2 = screen off
+
+static const uint8_t kBrightnessLevels[5] = {40, 90, 140, 200, 255};
+
+static int brightness_level_from_raw(int raw) {
+  int best = 1;
+  int bestDist = 9999;
+  for (int i = 0; i < 5; i++) {
+    int d = abs(raw - (int)kBrightnessLevels[i]);
+    if (d < bestDist) { bestDist = d; best = i + 1; }
+  }
+  return best;
+}
+
+static uint8_t brightness_raw(int level) {
+  if (level < 1) level = 1;
+  if (level > 5) level = 5;
+  return kBrightnessLevels[level - 1];
+}
 
 static char g_browsePath[MAX_PATH_LEN] = "/";
 static std::vector<DirEntry> g_browseEntries;
@@ -95,6 +117,7 @@ static void show_bt();
 static void show_settings();
 static void show_value(int target);
 static void show_eq();
+static void show_power();
 static void go_back();
 
 // ---------- Styles ----------
@@ -701,6 +724,7 @@ static void settings_bri_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVEN
 static void settings_vol_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_value(1); }
 static void settings_scr_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_value(2); }
 static void settings_eq_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_eq(); }
+static void settings_power_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_power(); }
 static void settings_back_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_main(); }
 
 static String fmtScreenTimeout(int sec) {
@@ -715,13 +739,14 @@ static void build_settings_screen() {
   scr_settings = ipod_screen("Settings");
   clear_group();
   lv_obj_t *list = make_list(scr_settings, 30, 210);
-  snprintf(buf, sizeof(buf), "%d", g_brightness);
+  snprintf(buf, sizeof(buf), "%d/5", g_brightnessLevel);
   add_row(list, "Brightness", settings_bri_cb, nullptr, buf, true, true);
   snprintf(buf, sizeof(buf), "%d", g_volume);
   add_row(list, "Volume", settings_vol_cb, nullptr, buf, true, true);
   String st = fmtScreenTimeout(g_screenTimeout);
   add_row(list, "Screen Off", settings_scr_cb, nullptr, st.c_str(), true, true);
   add_row(list, "Equalizer", settings_eq_cb, nullptr, nullptr, true, true);
+  add_row(list, "Turn Off", settings_power_cb, nullptr, nullptr, true, true);
   add_row(list, "Back", settings_back_cb, nullptr, nullptr, false, false);
   focus_obj(lv_obj_get_child(list, 0));
 }
@@ -732,9 +757,10 @@ static void value_refresh_label() {
   if (g_valueTarget == 2) {
     String s = fmtScreenTimeout(g_screenTimeout);
     lv_label_set_text(lbl_value, s.c_str());
+  } else if (g_valueTarget == 0) {
+    lv_label_set_text_fmt(lbl_value, "Level %d/5", g_brightnessLevel);
   } else {
-    int v = g_valueTarget == 0 ? g_brightness : g_volume;
-    lv_label_set_text_fmt(lbl_value, "%d", v);
+    lv_label_set_text_fmt(lbl_value, "%d", g_volume);
   }
 }
 
@@ -742,9 +768,10 @@ static void value_changed_cb(lv_event_t *e) {
   if (!value_slider) return;
   int v = (int)lv_slider_get_value(value_slider);
   if (g_valueTarget == 0) {
-    g_brightness = v;
-    display_set_brightness((uint8_t)v);
-    settings_set_brightness(v);
+    g_brightnessLevel = constrain(v, 1, 5);
+    uint8_t raw = brightness_raw(g_brightnessLevel);
+    display_set_brightness(raw);
+    settings_set_brightness(raw);  // store raw PWM for display
   } else if (g_valueTarget == 1) {
     g_volume = v;
     audio_player_set_volume(v);
@@ -794,7 +821,7 @@ static void build_value_screen() {
   lv_obj_set_size(value_slider, 200, 10);
   lv_obj_set_pos(value_slider, 20, 60);
   int minv = 0, maxv = 0, cur = 0;
-  if (g_valueTarget == 0) { minv = 10; maxv = 255; cur = g_brightness; }
+  if (g_valueTarget == 0) { minv = 1; maxv = 5; cur = g_brightnessLevel; }
   else if (g_valueTarget == 1) { minv = 0; maxv = AUDIO_MAX_VOLUME; cur = g_volume; }
   else { minv = 0; maxv = 300; cur = g_screenTimeout; } // 0..5 min, step 15s
   lv_slider_set_range(value_slider, minv, maxv);
@@ -815,6 +842,8 @@ static void build_value_screen() {
 
   if (g_valueTarget == 2) {
     make_label(scr_value, "0 = Never (step 15s)", 44, 100, true);
+  } else if (g_valueTarget == 0) {
+    make_label(scr_value, "5 levels", 92, 100, true);
   }
 
   focus_obj(value_slider);
@@ -877,6 +906,58 @@ static void build_eq_screen() {
   (void)back;
 }
 
+// ================= TURN OFF / DEEP SLEEP =================
+static void power_off_now() {
+  Serial.println("[Power] Stopping audio and entering deep sleep...");
+
+  // Release both possible audio owners before the peripherals are powered down.
+  audio_player_stop();
+  audio_player_set_enabled(false);
+  bt_audio_stop();
+  delay(50);
+
+  // Force TFT_BL LOW and hold it through deep sleep (PWM is detached).
+  display_prepare_deep_sleep();
+
+  // LEFT = GPIO33 is an RTC GPIO, active LOW (INPUT_PULLUP). ext0 is
+  // level-triggered, so keep the pull-up enabled during deep sleep.
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)BTN_LEFT_PIN, 0);
+  // Keep the active-LOW button pulled up while the RTC domain is in sleep.
+  rtc_gpio_pullup_en((gpio_num_t)BTN_LEFT_PIN);
+  rtc_gpio_pulldown_dis((gpio_num_t)BTN_LEFT_PIN);
+
+  // Do not sleep while the wake button is held, otherwise ext0 would wake
+  // the chip again immediately.
+  for (int i = 0; i < 200 && digitalRead(BTN_LEFT_PIN) == LOW; i++) delay(10);
+
+  Serial.println("[Power] Deep sleep. Press LEFT (GPIO33) to wake.");
+  Serial.flush();
+  esp_deep_sleep_start(); // does not return; wake causes a full reboot
+}
+
+static void power_confirm_cb(lv_event_t *e) {
+  if (lv_event_get_code(e) == LV_EVENT_CLICKED) power_off_now();
+}
+
+static void power_cancel_cb(lv_event_t *e) {
+  if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_settings();
+}
+
+static void build_power_screen() {
+  scr_power = ipod_screen("Turn Off");
+  clear_group();
+
+  make_label(scr_power, "Turn off device?", 24, 55);
+  make_label(scr_power, "Wake: press LEFT", 24, 84, true);
+  make_label(scr_power, "(GPIO33)", 24, 106, true);
+
+  // Focus Cancel by default so an accidental CENTER does not power off.
+  lv_obj_t *cancel = make_button(scr_power, "Cancel", 20, 150, 92, 40, power_cancel_cb);
+  lv_obj_t *off = make_button(scr_power, "Turn Off", 128, 150, 92, 40, power_confirm_cb);
+  focus_obj(cancel);
+  (void)off;
+}
+
 // ================= SCREEN SWITCHING =================
 static void reset_widget_ptrs() {
   lbl_batt = nullptr;
@@ -902,6 +983,7 @@ static void cleanup_other_screens(lv_obj_t *keep) {
   if (scr_settings && scr_settings != keep) { lv_obj_del(scr_settings); scr_settings = nullptr; }
   if (scr_value    && scr_value    != keep) { lv_obj_del(scr_value);    scr_value = nullptr; }
   if (scr_eq       && scr_eq       != keep) { lv_obj_del(scr_eq);       scr_eq = nullptr; }
+  if (scr_power    && scr_power    != keep) { lv_obj_del(scr_power);    scr_power = nullptr; }
 }
 
 #define DEFINE_SHOW_FN(name, var, id, builder)                                   \
@@ -941,6 +1023,15 @@ static void show_eq() {
   cleanup_other_screens(scr_eq);
 }
 
+static void show_power() {
+  lv_obj_t *old = scr_power;
+  reset_widget_ptrs();
+  build_power_screen();
+  set_active_screen(scr_power, SCREEN_POWER);
+  if (old && old != scr_power) lv_obj_del(old);
+  cleanup_other_screens(scr_power);
+}
+
 static void go_back() {
   switch (g_screen) {
     case SCREEN_BROWSE:   browse_up();      break;
@@ -951,6 +1042,7 @@ static void go_back() {
     case SCREEN_SETTINGS: show_main();      break;
     case SCREEN_VALUE:    show_settings();  break;
     case SCREEN_EQ:       show_settings();  break;
+    case SCREEN_POWER:    show_settings();  break;
     default:              show_main();      break;
   }
 }
@@ -992,11 +1084,10 @@ void ui_set_volume(int vol) {
 }
 
 void ui_set_brightness(int bri) {
-  g_brightness = bri;
+  g_brightnessLevel = brightness_level_from_raw(bri);
   if (value_slider && lv_obj_is_valid(value_slider) && g_valueTarget == 0)
-    lv_slider_set_value(value_slider, bri, LV_ANIM_OFF);
-  if (lbl_value && lv_obj_is_valid(lbl_value) && g_valueTarget == 0)
-    lv_label_set_text_fmt(lbl_value, "%d", bri);
+    lv_slider_set_value(value_slider, g_brightnessLevel, LV_ANIM_OFF);
+  if (g_valueTarget == 0) value_refresh_label();
 }
 
 void ui_set_screen_timeout(int sec) {

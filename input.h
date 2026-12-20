@@ -22,7 +22,10 @@ struct ButtonEvent {
   ButtonAction action;
 };
 
-void input_init();
+// suppressWakePress: when the device woke from deep sleep via LEFT (GPIO33),
+// ignore that button until it is physically released so it does not act as a
+// normal "back" press after boot.
+void input_init(bool suppressWakePress = false);
 void input_update();
 bool input_poll_event(ButtonEvent &ev);
 bool input_is_pressed(ButtonId id);

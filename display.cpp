@@ -1,6 +1,8 @@
 #include "display.h"
 #include "LGFX_Config.h"
 #include <esp_heap_caps.h>
+#include <esp32-hal-ledc.h>
+#include <driver/rtc_io.h>
 
 static LGFX tft;
 static lv_disp_draw_buf_t draw_buf;
@@ -28,6 +30,11 @@ static void lvgl_flush_cb(lv_disp_drv_t *disp, const lv_area_t *area, lv_color_t
 }
 
 void display_init() {
+  // After a deep-sleep wake, release the RTC hold used to keep TFT_BL LOW so
+  // LovyanGFX can reattach its PWM channel to the backlight pin.
+  rtc_gpio_hold_dis((gpio_num_t)TFT_BL_PIN);
+  rtc_gpio_deinit((gpio_num_t)TFT_BL_PIN);
+
   tft.init();
   tft.setRotation(2); // rotate 180 derajat sesuai kemasan
   g_lastActivityMs = millis();
@@ -103,6 +110,25 @@ void display_update_power() {
 }
 
 bool display_is_screen_off() { return g_screenOff; }
+
+void display_backlight_off() {
+  g_screenOff = true;
+  tft.setBrightness(0);
+}
+
+void display_prepare_deep_sleep() {
+  g_screenOff = true;
+  tft.setBrightness(0);
+
+  // LEDC/PWM cannot be trusted while the digital domain is powered down.
+  // Detach it and drive the pad directly from the always-on RTC controller.
+  ledcDetach(TFT_BL_PIN);
+  rtc_gpio_init((gpio_num_t)TFT_BL_PIN);
+  rtc_gpio_set_direction((gpio_num_t)TFT_BL_PIN, RTC_GPIO_MODE_OUTPUT_ONLY);
+  rtc_gpio_set_direction_in_sleep((gpio_num_t)TFT_BL_PIN, RTC_GPIO_MODE_OUTPUT_ONLY);
+  rtc_gpio_set_level((gpio_num_t)TFT_BL_PIN, 0);
+  rtc_gpio_hold_en((gpio_num_t)TFT_BL_PIN);
+}
 
 bool display_wake_if_asleep() {
   if (!g_screenOff) return false;

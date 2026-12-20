@@ -17,6 +17,9 @@ void display_note_activity();
 void display_update_power();
 bool display_is_screen_off();
 bool display_wake_if_asleep();
+void display_backlight_off();  // force backlight off (used before deep sleep)
+// Force TFT_BL LOW and hold that level through deep sleep (PWM detached).
+void display_prepare_deep_sleep();
 
 // Access to tft for direct use if needed
 class LGFX;
