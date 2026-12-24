@@ -50,6 +50,9 @@
 #define SETTINGS_KEY_EQM  "eq_mid"
 #define SETTINGS_KEY_EQT  "eq_treb"
 #define SETTINGS_KEY_SCR  "scr_off"   // seconds, 0 = never
+#define SETTINGS_KEY_BT_TX   "bt_tx"  // 0 = speaker/I2S, 1 = BT transmitter
+#define SETTINGS_KEY_TX_BDA  "tx_bda" // 6-byte MAC of last paired TWS/sink
+#define SETTINGS_KEY_TX_NAME "tx_name"
 
 // ===================== BATTERY =====================
 // Voltage divider R1=10k, R2=10k => Vbat = Vadc * 2

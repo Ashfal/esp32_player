@@ -2,6 +2,7 @@
 #include "display.h"
 #include "audio_player.h"
 #include "bt_audio.h"
+#include "bt_tx.h"
 #include "settings_store.h"
 #include "storage.h"
 #include "level_meter.h"
@@ -34,6 +35,7 @@ enum ScreenId {
   SCREEN_PLAYER,
   SCREEN_PLAYLIST,
   SCREEN_BT,
+  SCREEN_BT_TX,
   SCREEN_SETTINGS,
   SCREEN_VALUE,
   SCREEN_EQ,
@@ -46,6 +48,7 @@ static lv_obj_t *scr_browse = nullptr;
 static lv_obj_t *scr_player = nullptr;
 static lv_obj_t *scr_playlist = nullptr;
 static lv_obj_t *scr_bt = nullptr;
+static lv_obj_t *scr_bt_tx = nullptr;
 static lv_obj_t *scr_settings = nullptr;
 static lv_obj_t *scr_value = nullptr;
 static lv_obj_t *scr_eq = nullptr;
@@ -98,6 +101,13 @@ static lv_obj_t *lbl_bt_status = nullptr;
 static lv_obj_t *lbl_bt_device = nullptr;
 static lv_obj_t *vu_bt = nullptr;
 
+static lv_obj_t *lbl_tx_output = nullptr;
+static lv_obj_t *lbl_tx_status = nullptr;
+static lv_obj_t *lbl_tx_target = nullptr;
+static std::vector<BtTxDevice> g_txDevices;
+static uint32_t g_txDevVersion = 0;
+static int g_txFocusIdx = 0;
+
 static lv_obj_t *value_slider = nullptr;
 static lv_obj_t *lbl_value = nullptr;
 
@@ -114,6 +124,7 @@ static void show_browse();
 static void show_player();
 static void show_playlist();
 static void show_bt();
+static void show_bt_tx();
 static void show_settings();
 static void show_value(int target);
 static void show_eq();
@@ -724,6 +735,12 @@ static void settings_bri_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVEN
 static void settings_vol_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_value(1); }
 static void settings_scr_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_value(2); }
 static void settings_eq_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_eq(); }
+static void settings_bt_tx_cb(lv_event_t *e) {
+  if (lv_event_get_code(e) == LV_EVENT_CLICKED) {
+    g_txFocusIdx = 0;
+    show_bt_tx();
+  }
+}
 static void settings_power_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_power(); }
 static void settings_back_cb(lv_event_t *e) { if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_main(); }
 
@@ -746,9 +763,114 @@ static void build_settings_screen() {
   String st = fmtScreenTimeout(g_screenTimeout);
   add_row(list, "Screen Off", settings_scr_cb, nullptr, st.c_str(), true, true);
   add_row(list, "Equalizer", settings_eq_cb, nullptr, nullptr, true, true);
+  const char *txLabel = !bt_tx_is_enabled() ? "Off"
+                        : bt_tx_is_connected() ? "On" : "Wait";
+  add_row(list, "BT Transmitter", settings_bt_tx_cb, nullptr, txLabel, true, true);
   add_row(list, "Turn Off", settings_power_cb, nullptr, nullptr, true, true);
   add_row(list, "Back", settings_back_cb, nullptr, nullptr, false, false);
   focus_obj(lv_obj_get_child(list, 0));
+}
+
+// ================= BT TRANSMITTER (A2DP SOURCE) =================
+static void bt_tx_toggle_cb(lv_event_t *e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  bool next = !bt_tx_is_enabled();
+  if (next && app_get_mode() != MODE_PLAYER) {
+    // Switching to MODE_PLAYER stops BT sink first, then auto-starts BT TX.
+    bt_tx_set_enabled(true);
+    app_set_mode(MODE_PLAYER);
+  } else {
+    bt_tx_set_enabled(next);
+  }
+  show_bt_tx();
+}
+
+static void bt_tx_scan_cb(lv_event_t *e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  if (app_get_mode() != MODE_PLAYER) {
+    bt_tx_set_enabled(true);
+    app_set_mode(MODE_PLAYER);
+  }
+  bt_tx_scan();
+  show_bt_tx();
+}
+
+static void bt_tx_forget_cb(lv_event_t *e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  bt_tx_forget_device();
+  show_bt_tx();
+}
+
+static void bt_tx_device_cb(lv_event_t *e) {
+  if (lv_event_get_code(e) != LV_EVENT_CLICKED) return;
+  int idx = (int)(intptr_t)lv_event_get_user_data(e);
+  if (idx < 0 || idx >= (int)g_txDevices.size()) return;
+  bt_tx_connect_device(g_txDevices[idx].bda, g_txDevices[idx].name);
+  show_bt_tx();
+}
+
+static void bt_tx_back_cb(lv_event_t *e) {
+  if (lv_event_get_code(e) == LV_EVENT_CLICKED) show_settings();
+}
+
+static void build_bt_tx_screen() {
+  scr_bt_tx = ipod_screen("BT Transmitter");
+  clear_group();
+  lv_obj_t *list = make_list(scr_bt_tx, 30, 210);
+  std::vector<lv_obj_t *> rows;
+
+  bool en = bt_tx_is_enabled();
+  lv_obj_t *outRow = add_row(list, "Output", bt_tx_toggle_cb, nullptr,
+                             en ? "BT TX" : "Speaker", false, true);
+  rows.push_back(outRow);
+  if (outRow && lv_obj_get_child_cnt(outRow) > 1)
+    lbl_tx_output = lv_obj_get_child(outRow, 1);
+
+  char statusBuf[48];
+  bt_tx_get_status(statusBuf, sizeof(statusBuf));
+  lv_obj_t *statusRow = add_row(list, "Status", nullptr, nullptr,
+                                statusBuf, false, true);
+  rows.push_back(statusRow);
+  if (statusRow && lv_obj_get_child_cnt(statusRow) > 1)
+    lbl_tx_status = lv_obj_get_child(statusRow, 1);
+
+  char targetBuf[MAX_NAME_LEN];
+  bt_tx_get_target_name(targetBuf, sizeof(targetBuf));
+  lv_obj_t *targetRow = add_row(list, "Paired", nullptr, nullptr,
+                                targetBuf, false, true);
+  rows.push_back(targetRow);
+  if (targetRow && lv_obj_get_child_cnt(targetRow) > 1) {
+    lbl_tx_target = lv_obj_get_child(targetRow, 1);
+    lv_label_set_long_mode(lbl_tx_target, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(lbl_tx_target, 120);
+    lv_obj_set_style_text_align(lbl_tx_target, LV_TEXT_ALIGN_RIGHT, 0);
+  }
+
+  rows.push_back(add_row(list, bt_tx_is_scanning() ? "Rescan TWS" : "Scan Devices",
+                         bt_tx_scan_cb, nullptr, nullptr, false, true));
+
+  if (bt_tx_has_saved_device() || bt_tx_is_connected()) {
+    rows.push_back(add_row(list, "Forget Device", bt_tx_forget_cb, nullptr, nullptr, false, true));
+  }
+
+  g_txDevVersion = bt_tx_devices_version();
+  bt_tx_get_devices(g_txDevices);
+  if (bt_tx_is_active()) {
+    char rssiBuf[16];
+    for (int i = 0; i < (int)g_txDevices.size(); i++) {
+      snprintf(rssiBuf, sizeof(rssiBuf), "%ddB", g_txDevices[i].rssi);
+      rows.push_back(add_row(list, g_txDevices[i].name, bt_tx_device_cb,
+                             (void *)(intptr_t)i, rssiBuf, false, true));
+    }
+  }
+
+  rows.push_back(add_row(list, "Back", bt_tx_back_cb, nullptr, nullptr, false, false));
+
+  int focusIdx = g_txFocusIdx;
+  if (focusIdx < 0) focusIdx = 0;
+  if (focusIdx >= (int)rows.size()) focusIdx = (int)rows.size() - 1;
+  g_txFocusIdx = focusIdx;
+  focus_obj(rows[focusIdx]);
 }
 
 // ================= VALUE EDITOR (brightness / volume / screen off) =================
@@ -911,6 +1033,7 @@ static void power_off_now() {
   Serial.println("[Power] Stopping audio and entering deep sleep...");
 
   // Release both possible audio owners before the peripherals are powered down.
+  bt_tx_stop();
   audio_player_stop();
   audio_player_set_enabled(false);
   bt_audio_stop();
@@ -967,6 +1090,7 @@ static void reset_widget_ptrs() {
   vu_meter = nullptr;
   lbl_bt_status = lbl_bt_device = nullptr;
   vu_bt = nullptr;
+  lbl_tx_output = lbl_tx_status = lbl_tx_target = nullptr;
   value_slider = nullptr;
   lbl_value = nullptr;
   slider_bass = slider_mid = slider_treb = nullptr;
@@ -980,6 +1104,7 @@ static void cleanup_other_screens(lv_obj_t *keep) {
   if (scr_player   && scr_player   != keep) { lv_obj_del(scr_player);   scr_player = nullptr; }
   if (scr_playlist && scr_playlist != keep) { lv_obj_del(scr_playlist); scr_playlist = nullptr; }
   if (scr_bt       && scr_bt       != keep) { lv_obj_del(scr_bt);       scr_bt = nullptr; }
+  if (scr_bt_tx    && scr_bt_tx    != keep) { lv_obj_del(scr_bt_tx);    scr_bt_tx = nullptr; }
   if (scr_settings && scr_settings != keep) { lv_obj_del(scr_settings); scr_settings = nullptr; }
   if (scr_value    && scr_value    != keep) { lv_obj_del(scr_value);    scr_value = nullptr; }
   if (scr_eq       && scr_eq       != keep) { lv_obj_del(scr_eq);       scr_eq = nullptr; }
@@ -1002,6 +1127,7 @@ DEFINE_SHOW_FN(show_browse,   scr_browse,   SCREEN_BROWSE,   build_browse_screen
 DEFINE_SHOW_FN(show_player,   scr_player,   SCREEN_PLAYER,   build_player_screen)
 DEFINE_SHOW_FN(show_playlist, scr_playlist, SCREEN_PLAYLIST, build_playlist_screen)
 DEFINE_SHOW_FN(show_bt,       scr_bt,       SCREEN_BT,       build_bt_screen)
+DEFINE_SHOW_FN(show_bt_tx,    scr_bt_tx,    SCREEN_BT_TX,    build_bt_tx_screen)
 DEFINE_SHOW_FN(show_settings, scr_settings, SCREEN_SETTINGS, build_settings_screen)
 
 static void show_value(int target) {
@@ -1039,6 +1165,7 @@ static void go_back() {
     case SCREEN_PLAYER:   show_main();      break;
     case SCREEN_PLAYLIST: show_player();    break;
     case SCREEN_BT:       show_main();      break;
+    case SCREEN_BT_TX:    show_settings();  break;
     case SCREEN_SETTINGS: show_main();      break;
     case SCREEN_VALUE:    show_settings();  break;
     case SCREEN_EQ:       show_settings();  break;
@@ -1108,6 +1235,8 @@ void ui_set_eq(int bass, int mid, int treble) {
 }
 
 void ui_update_player_status() {
+  bt_tx_poll();
+
   if (g_screen == SCREEN_PLAYER) {
     if (lbl_track && lv_obj_is_valid(lbl_track))
       lv_label_set_text(lbl_track, audio_player_current_name());
@@ -1119,9 +1248,16 @@ void ui_update_player_status() {
     }
 
     PlayState st = audio_player_state();
-    if (lbl_state && lv_obj_is_valid(lbl_state))
-      lv_label_set_text(lbl_state,
-        st == PLAY_PLAYING ? "PLAYING" : st == PLAY_PAUSED ? "PAUSED" : "STOPPED");
+    if (lbl_state && lv_obj_is_valid(lbl_state)) {
+      const char *base = st == PLAY_PLAYING ? "PLAYING" : st == PLAY_PAUSED ? "PAUSED" : "STOPPED";
+      if (bt_tx_is_connected()) {
+        lv_label_set_text_fmt(lbl_state, "%s [BT]", base);
+      } else if (bt_tx_is_enabled()) {
+        lv_label_set_text_fmt(lbl_state, "%s [BT..]", base);
+      } else {
+        lv_label_set_text(lbl_state, base);
+      }
+    }
     if (lbl_play_icon && lv_obj_is_valid(lbl_play_icon))
       lv_label_set_text(lbl_play_icon, st == PLAY_PLAYING ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
 
@@ -1142,6 +1278,36 @@ void ui_update_player_status() {
     if (lbl_bt_device && lv_obj_is_valid(lbl_bt_device))
       lv_label_set_text(lbl_bt_device, bt_audio_device_name());
     if (vu_bt && lv_obj_is_valid(vu_bt)) lv_obj_invalidate(vu_bt);
+  }
+
+  if (g_screen == SCREEN_BT_TX) {
+    if (bt_tx_devices_version() != g_txDevVersion) {
+      lv_obj_t *foc = g_group ? lv_group_get_focused(g_group) : nullptr;
+      if (foc && lv_obj_get_parent(foc)) {
+        lv_obj_t *parent = lv_obj_get_parent(foc);
+        int idx = 0;
+        uint32_t cnt = lv_obj_get_child_cnt(parent);
+        for (uint32_t i = 0; i < cnt; i++) {
+          lv_obj_t *ch = lv_obj_get_child(parent, i);
+          if (ch == foc) { g_txFocusIdx = idx; break; }
+          if (lv_obj_check_type(ch, &lv_btn_class)) idx++;
+        }
+      }
+      show_bt_tx();
+      return;
+    }
+    if (lbl_tx_output && lv_obj_is_valid(lbl_tx_output))
+      lv_label_set_text(lbl_tx_output, bt_tx_is_enabled() ? "BT TX" : "Speaker");
+    if (lbl_tx_status && lv_obj_is_valid(lbl_tx_status)) {
+      char buf[48];
+      bt_tx_get_status(buf, sizeof(buf));
+      lv_label_set_text(lbl_tx_status, buf);
+    }
+    if (lbl_tx_target && lv_obj_is_valid(lbl_tx_target)) {
+      char buf[MAX_NAME_LEN];
+      bt_tx_get_target_name(buf, sizeof(buf));
+      lv_label_set_text(lbl_tx_target, buf);
+    }
   }
 
   if (g_screen == SCREEN_EQ && vu_meter && lv_obj_is_valid(vu_meter))

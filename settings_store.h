@@ -20,3 +20,10 @@ void settings_set_eq(int bass, int mid, int treble);
 
 int settings_get_screen_off(int defSeconds);
 void settings_set_screen_off(int seconds);
+
+bool settings_get_bt_tx(bool def);
+void settings_set_bt_tx(bool enabled);
+
+bool settings_get_tx_device(uint8_t bdaOut[6], char *nameOut, size_t nameSize);
+void settings_set_tx_device(const uint8_t bda[6], const char *name);
+void settings_clear_tx_device();

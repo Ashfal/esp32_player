@@ -5,6 +5,7 @@
 #include "storage.h"
 #include "audio_player.h"
 #include "bt_audio.h"
+#include "bt_tx.h"
 #include "settings_store.h"
 #include "ui.h"
 
@@ -25,14 +26,19 @@ static TaskHandle_t uiTaskHandle = nullptr;
 static void applyMode(AppMode mode) {
   g_mode = mode;
   if (mode == MODE_PLAYER) {
-    // Stop BT first (releases I2S), then reinit audio output
+    // Stop BT sink first (releases I2S), then reinit audio output
     bt_audio_stop();
     delay(50); // small settle time for I2S driver release
     audio_player_reinit_output();
     audio_player_set_enabled(true);
+    // Resume BT transmitter if the user left it enabled in Settings
+    if (bt_tx_is_enabled()) {
+      bt_tx_start();
+    }
     ui_set_mode(MODE_PLAYER);
   } else {
-    // Stop audio decode and release output before starting BT
+    // Stop BT transmitter and audio decode before starting BT sink
+    bt_tx_stop();
     audio_player_stop();
     audio_player_set_enabled(false);
     delay(20);
@@ -111,6 +117,9 @@ void setup() {
   display_init();
   ui_init();
 
+  bt_audio_init();
+  bt_tx_init();
+
   if (!storage_init()) {
     ui_show_message("SD Card Error", "Gagal mount SD card.\nPeriksa kartu dan koneksi.");
   } else {
@@ -118,8 +127,6 @@ void setup() {
     // Scan SD asynchronously in audio task context
     audio_player_scan_music_async();
   }
-
-  bt_audio_init();
 
   // Restore settings
   uint8_t savedMode = settings_get_mode((uint8_t)MODE_PLAYER);

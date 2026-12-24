@@ -25,6 +25,7 @@ void audio_player_prev();
 void audio_player_set_volume(int vol); // 0-21
 void audio_player_set_eq(int bass, int mid, int treble);
 void audio_player_set_enabled(bool en);
+void audio_player_set_bt_tx(bool en); // resample to 44.1kHz + route PCM to BT TX
 
 // State getters (thread-safe snapshots)
 const std::vector<TrackInfo>& audio_player_playlist(); // use with lock/unlock

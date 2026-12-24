@@ -1,6 +1,7 @@
 #include "audio_player.h"
 #include "storage.h"
 #include "level_meter.h"
+#include "bt_tx.h"
 
 #include <SD.h>
 #include <Audio.h>
@@ -24,7 +25,8 @@ enum AudioCmdType : uint8_t {
   CMD_PREV,
   CMD_SET_VOL,
   CMD_SET_EQ,
-  CMD_SET_ENABLED
+  CMD_SET_ENABLED,
+  CMD_SET_OUTPUT_SR
 };
 
 struct AudioCmd {
@@ -44,6 +46,8 @@ static std::vector<TrackInfo> playlist;
 static int currentIndex = -1;
 static PlayState pstate = PLAY_STOPPED;
 static bool enabled = true;
+static volatile bool btTxOutput = false;
+static volatile uint16_t activeDmaDesc = 0;
 
 static int volume = AUDIO_DEFAULT_VOLUME;
 static int eqBass = 0, eqMid = 0, eqTreb = 0;
@@ -91,6 +95,20 @@ static void audioInfoCb(Audio::msg_t msg) {
   }
 }
 
+// Override weak hook from ESP32-audioI2S (runs after VU, EQ, mono, and Gain).
+void audio_process_i2s(int32_t *outBuff, int16_t validSamples, bool *continueI2S) {
+  if (!bt_tx_is_active()) return;
+  if (validSamples > 0 && outBuff) {
+    if (bt_tx_is_connected()) {
+      bt_tx_push_pcm_s32(outBuff, (size_t)validSamples);
+    }
+    // Mute local wired I2S DAC while keeping I2S DMA running so it paces the
+    // decoder at exactly 44.1 kHz and preserves VU meter updates.
+    memset(outBuff, 0, (size_t)validSamples * sizeof(int32_t));
+  }
+  if (continueI2S) *continueI2S = true;
+}
+
 // ---------- audio object lifecycle (caller holds audioCtrlMutex) ----------
 static void createAudioLocked() {
   if (audio) return;
@@ -102,15 +120,20 @@ static void createAudioLocked() {
   // This keeps FLAC decoding from being starved by the feeder.
   audio->setAudioTaskCore(1);
 
-  // Bigger I2S DMA buffer (~170ms @48kHz instead of ~85ms) gives the decoder
-  // enough headroom for a 32KB FLAC chunk. Must be set before setPinout().
-  audio->settings.DMA_DESC_NUM = 32;
+  // Bigger I2S DMA buffer (~170ms @48kHz) helps wired FLAC playback, but costs
+  // 64 KB of internal DMA DRAM. In BT TX mode Bluedroid also needs ~120 KB of
+  // internal DRAM and bt_tx already has a 64 KB PSRAM ring buffer, so use 8
+  // descriptors (16 KB) to save 48 KB of internal DRAM.
+  uint16_t desc = btTxOutput ? 8 : 32;
+  activeDmaDesc = desc;
+  audio->settings.DMA_DESC_NUM = desc;
 
   audio->setPinout(I2S_BCLK_PIN, I2S_LRC_PIN, I2S_DOUT_PIN);
   audio->settings.VU_LEVEL = true;   // feed our VU meter from evt_vu
+  audio->setOutputSampleRate(btTxOutput ? Audio::SR_44100 : Audio::SR_ORIGIN);
   audio->setTone(eqBass, eqMid, eqTreb);
   audio->setVolume(volume);
-  Serial.println("[Audio] ESP32-audioI2S initialized.");
+  Serial.printf("[Audio] ESP32-audioI2S initialized (DMA_DESC_NUM=%u).\n", desc);
 }
 
 static void destroyAudioLocked() {
@@ -126,6 +149,7 @@ static void destroyAudioLocked() {
 static void stopSongLocked() {
   if (audio) audio->stopSong();
   eofFlag = false;
+  bt_tx_clear_buffer();
   LevelMeter::set(0.0f, 0.0f);
 }
 
@@ -201,6 +225,7 @@ static void doPause() {
   unlockState();
   if (st == PLAY_PLAYING && audio) {
     audio->pauseResume();
+    bt_tx_clear_buffer();
     lockState(); pstate = PLAY_PAUSED; unlockState();
   }
 }
@@ -315,6 +340,21 @@ static void handleCommand(const AudioCmd &cmd) {
         createAudioLocked();
       }
       break;
+    case CMD_SET_OUTPUT_SR:
+      {
+        bool wantTx = (cmd.a != 0);
+        uint16_t wantDesc = wantTx ? 8 : 32;
+        btTxOutput = wantTx;
+        if (audio && activeDmaDesc != wantDesc) {
+          // Rebuild Audio so DMA_DESC_NUM shrinks (BT TX) or grows (Speaker).
+          doStop();
+          destroyAudioLocked();
+          createAudioLocked();
+        } else if (audio) {
+          audio->setOutputSampleRate(wantTx ? Audio::SR_44100 : Audio::SR_ORIGIN);
+        }
+      }
+      break;
     default: break;
   }
 }
@@ -324,6 +364,7 @@ void audio_player_init() {
   stateMutex = xSemaphoreCreateRecursiveMutex();
   audioCtrlMutex = xSemaphoreCreateMutex();
   cmdQueue = xQueueCreate(16, sizeof(AudioCmd));
+  btTxOutput = bt_tx_is_enabled();
 
   lockAudio();
   createAudioLocked();
@@ -395,6 +436,19 @@ void audio_player_next() { postCmd(CMD_NEXT); }
 void audio_player_prev() { postCmd(CMD_PREV); }
 void audio_player_set_volume(int vol) { postCmd(CMD_SET_VOL, constrain(vol, 0, AUDIO_MAX_VOLUME)); }
 void audio_player_set_eq(int bass, int mid, int treble) { postCmd(CMD_SET_EQ, bass, mid, treble); }
+void audio_player_set_bt_tx(bool en) {
+  postCmd(CMD_SET_OUTPUT_SR, en ? 1 : 0);
+  if (!audioTaskHandle) {
+    // Before audio task starts (during boot), update flag directly.
+    btTxOutput = en;
+    return;
+  }
+  uint16_t wantDesc = en ? 8 : 32;
+  for (int i = 0; i < 100; i++) {
+    if (!audioObjectAlive || (btTxOutput == en && activeDmaDesc == wantDesc)) break;
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+}
 void audio_player_set_enabled(bool en) {
   postCmd(CMD_SET_ENABLED, en ? 1 : 0);
   // Wait until the audio task has actually created/destroyed the I2S object.

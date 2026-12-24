@@ -75,7 +75,11 @@ void bt_audio_start() {
 
 void bt_audio_stop() {
   if (!btRunning || !a2dp) return;
-  a2dp->end(true); // release memory so I2S can be reconfigured for player
+  // Pass releaseMemory=false so Classic BT controller memory stays usable
+  // when switching between BT Receiver, BT Transmitter, and Speaker modes.
+  a2dp->end(false);
+  delete a2dp;
+  a2dp = nullptr;
   i2s.end();
   btRunning = false;
   btStatus = "Stopped";
